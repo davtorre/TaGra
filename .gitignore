@@ -26,3 +26,4 @@ __pycache__/
 
 # Ignore paper notes
 docs/paper/*
+**/_snapshots
