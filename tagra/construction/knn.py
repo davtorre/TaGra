@@ -50,15 +50,19 @@ class KNNConstructor(GraphConstructor):
         """
         Edges from each node to its k nearest neighbours (Euclidean).
 
-        Each node is queried for its ``k + 1`` nearest points and the first
-        one, normally the node itself, is dropped.
+        Each node is queried for its ``k + 1`` nearest points and the node
+        itself is removed from that list, wherever it appears; if it does not
+        appear (more than ``k + 1`` exact copies of the row), the farthest
+        point is removed instead.  Every node thus gets exactly ``k``
+        neighbours other than itself, and the graph has no self-loops.
 
         Notes
         -----
-        With exact duplicate rows the first returned point can be a duplicate
-        instead of the node itself; the node then keeps itself as a neighbour
-        (a self-loop, which NetworkX counts twice in the degree) and loses the
-        duplicate.  This reproduces the behaviour of TaGra <= 2.0.
+        Up to TaGra 2.0 the *first* returned point was dropped, assuming it was
+        the node itself.  With exact duplicate rows the first point can be a
+        duplicate: the node then kept itself as a neighbour (a self-loop, which
+        NetworkX counts twice in the degree) and lost the duplicate.  Fixed in
+        round 2 of the TKDD revision.
 
         Parameters
         ----------
@@ -80,8 +84,15 @@ class KNNConstructor(GraphConstructor):
         n = len(values)
         _, indices = cKDTree(values).query(values, k=k_use + 1)
         indices = np.asarray(indices).reshape(n, -1)
+        # Drop exactly one entry per row: the node itself (its first
+        # occurrence), or the farthest point if the node is not in its list.
+        is_self = indices == np.arange(n)[:, None]
+        has_self = is_self.any(axis=1)
+        drop = np.zeros_like(is_self)
+        drop[np.arange(n), np.argmax(is_self, axis=1)] = has_self
+        drop[~has_self, -1] = True
+        cols = indices[~drop].reshape(n, -1).ravel()
         rows = np.repeat(np.arange(n), indices.shape[1] - 1)
-        cols = indices[:, 1:].ravel()
         keep = cols < n          # cKDTree pads with index n when k + 1 > n
         return rows[keep], cols[keep]
 
