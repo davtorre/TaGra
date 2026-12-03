@@ -62,16 +62,30 @@ def load_ckd() -> pd.DataFrame:
     for c in num_cols:
         df[c] = pd.to_numeric(df[c], errors="coerce")
 
-    df["rbc"]   = (df["rbc"]   == "normal").astype(float)
-    df["pc"]    = (df["pc"]    == "normal").astype(float)
-    df["pcc"]   = (df["pcc"]   == "present").astype(float)
-    df["ba"]    = (df["ba"]    == "present").astype(float)
-    df["htn"]   = (df["htn"]   == "yes").astype(float)
-    df["dm"]    = (df["dm"]    == "yes").astype(float)
-    df["cad"]   = (df["cad"]   == "yes").astype(float)
-    df["appet"] = (df["appet"] == "good").astype(float)
-    df["pe"]    = (df["pe"]    == "yes").astype(float)
-    df["ane"]   = (df["ane"]   == "yes").astype(float)
+    # Binary columns: map explicitly so that missing values stay NaN (brief 16).
+    # The previous `(df[c] == "<positive>").astype(float)` turned every
+    # missing entry into 0 (234 cells), so CKD_IMPUTE's "mode" never fired and
+    # the Gower pipeline never saw these values as missing.
+    binary_maps = {
+        "rbc":   {"normal": 1.0,  "abnormal": 0.0},
+        "pc":    {"normal": 1.0,  "abnormal": 0.0},
+        "pcc":   {"present": 1.0, "notpresent": 0.0},
+        "ba":    {"present": 1.0, "notpresent": 0.0},
+        "htn":   {"yes": 1.0,     "no": 0.0},
+        "dm":    {"yes": 1.0,     "no": 0.0},
+        "cad":   {"yes": 1.0,     "no": 0.0},
+        "appet": {"good": 1.0,    "poor": 0.0},
+        "pe":    {"yes": 1.0,     "no": 0.0},
+        "ane":   {"yes": 1.0,     "no": 0.0},
+    }
+    for c, mapping in binary_maps.items():
+        raw = df[c]
+        n_missing_raw = int(raw.isna().sum())
+        unknown = set(raw.dropna().unique()) - set(mapping)
+        assert not unknown, f"CKD {c}: unexpected categories {unknown}"
+        df[c] = raw.map(mapping).astype(float)
+        assert set(df[c].dropna().unique()) <= {0.0, 1.0}, f"CKD {c}: non-binary values"
+        assert int(df[c].isna().sum()) == n_missing_raw, f"CKD {c}: NaN count changed"
 
     df["target_binary"] = (df["class"] == "ckd").astype(int)
     return df

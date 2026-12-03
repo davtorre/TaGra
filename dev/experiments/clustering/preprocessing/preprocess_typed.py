@@ -7,7 +7,10 @@ Applies feature-specific transformations before Euclidean-based clustering
   continuous → StandardScaler
   binary     → keep as 0/1
   ordinal    → divide by observed max → [0, 1]
-  nominal    → one-hot encode (drop first dummy to avoid collinearity)
+  nominal    → one-hot encode (full: one indicator per category, so any two
+                distinct categories are at the same Euclidean distance, sqrt(2);
+                round-2 review 2.3.5 — dropping the first dummy, used up to
+                round 1, put the reference category at distance 1)
   id         → drop
 
 Returns a float64 numpy array with all features in comparable ranges.
@@ -165,12 +168,12 @@ CKD_IMPUTE = {
 # Target: outcome (0=alive, 1=dead)
 # Note: CSV column "MYCN_status " has a trailing space — strip in loader.
 NEUROBLASTOMA_SPEC = {
-    "age":                                  "continuous",
+    "age":                                  "ordinal",    # 3 age groups 0/1/2 (<12, 12-60, >=60 months; Ma 2018 Table 3); retyped from continuous, brief 16
     "sex":                                  "binary",
     "site":                                 "nominal",    # 0, 1, 2
     "stage":                                "binary",
     "risk":                                 "binary",
-    "time_months":                          "continuous",
+    # excluded (outcome-derived, brief 16): time_months — overall-survival time from diagnosis to death/last follow-up (Ma 2018, Methods › Statistical analysis)
     "autologous_stem_cell_transplantation": "binary",
     "radiation":                            "binary",
     "degree_of_differentiation":            "ordinal",    # 0, 1, 2
@@ -200,7 +203,7 @@ SEPSIS_SPEC = {
     "PLTC":                   "continuous",
     "MPV":                    "continuous",
     "Group":                  "binary",     # 0=SIRS, 1=Sepsis
-    "LOS-ICU":                "continuous",
+    # excluded (outcome-derived, brief 16): LOS-ICU — length of ICU stay, ends at discharge or death; recorded as outcome (Gucyetmez 2016, Methods › Database)
     "Mortality":              "target",
 }
 
@@ -221,10 +224,10 @@ DEPRESSION_HF_SPEC = {
     "Etiology HF(1=Yes, 0=No)":                 "binary",
     "Prior diabetes mellitus":                  "binary",
     "Elevated level of BNP/NT-BNP (1=Yes, 0=No)": "binary",
-    "Time from HF to Death (days)":             "continuous",
+    # excluded (outcome-derived, brief 16): Time from HF to Death (days) — follow-up time to death, = 730 for every survivor (Jani 2016, Measurement of Clinical Outcomes)
     "Death (1=Yes, 0=No)":                      "target",
-    "Time from HF to hospitalization (days)":   "continuous",
-    "Hospitalized (1=Yes, 0=No)":               "binary",
+    # excluded (outcome-derived, brief 16): Time from HF to hospitalization (days) — follow-up time to first hospitalisation, censored at death (Jani 2016, Measurement of Clinical Outcomes)
+    # excluded (outcome-derived, brief 16): Hospitalized (1=Yes, 0=No) — hospitalisation within 2-year follow-up, the study's second outcome (Jani 2016, Measurement of Clinical Outcomes)
 }
 
 DEPRESSION_HF_IMPUTE = {}  # no missing values
@@ -262,7 +265,7 @@ DIABETES_T1_SPEC = {
     "bolus":                    "continuous",
     "HbA1c":                    "continuous",
     "eGFR":                     "continuous",
-    "perc.body.fat":            "continuous",
+    # excluded (corrupted values, brief 16): perc.body.fat — values 0.1-0.5 plus -2 and -10, vs 26.8 +/- 7.2 % in Takashi 2019 Table 1
     "adiponectin":              "continuous",
     "free.testosterone":        "continuous",
     "SMI":                      "continuous",
@@ -363,9 +366,9 @@ def preprocess_typed(
         parts.append(X_ord.values)
         names.extend(ordinal)
 
-    # --- 6. Nominal: one-hot encode (drop first) ---
+    # --- 6. Nominal: one-hot encode (full, no dropped dummy; review 2.3.5) ---
     for col in nominal:
-        dummies = pd.get_dummies(df[col].astype(str), prefix=col, drop_first=True)
+        dummies = pd.get_dummies(df[col].astype(str), prefix=col, drop_first=False)
         parts.append(dummies.values.astype(float))
         names.extend(dummies.columns.tolist())
 
