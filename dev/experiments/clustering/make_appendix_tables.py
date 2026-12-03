@@ -165,7 +165,12 @@ B_PERM = int(ts["B"].iloc[0])
 
 METHOD_LABEL_B = {**METHOD_LABEL, "dbscan_gower": r"\method{DBSCAN/Gower}"}
 METHOD_ORDER_B = METHOD_ORDER + ["dbscan_gower"]
-OUTCOME_DS = ["hcv", "sepsis", "diabetes_t1", "neuroblastoma", "depression_hf"]
+# Datasets with at least one tested configuration, in Table 1 order (derived from
+# the results, not hard-coded: after the round-2 rerun Cleveland has a valid DBSCAN).
+TABLE1_ORDER = ["cleveland", "hcv", "ckd", "diabetes_t1", "sepsis",
+                "cardiac_arrest", "depression_hf", "neuroblastoma"]
+OUTCOME_DS = [d for d in TABLE1_ORDER if d in set(ts["dataset"])]
+NO_VALID_DS = [d for d in TABLE1_ORDER if d not in set(ts["dataset"])]
 
 
 def fmt_p(p, mc=False):
@@ -226,8 +231,10 @@ for ds in OUTCOME_DS:
 lines_b += [
     r"\subsubsection*{Datasets without valid configuration}",
     r"",
-    r"\dset{Cleveland}, \dset{CKD} and \dset{CardiacArrest} yield no valid "
-    r"configuration under the quality",
+    (", ".join(r"\dset{" + DS_LABEL[d] + "}" for d in NO_VALID_DS[:-1])
+     + (" and " if len(NO_VALID_DS) > 1 else "")
+     + r"\dset{" + DS_LABEL[NO_VALID_DS[-1]] + "}"
+     + " yield no valid configuration under the quality"),
     r"criteria of \maintable{tab:quality} and are therefore omitted from",
     r"this section. See \mainsection{sec:discussion} for discussion.",
     r"",

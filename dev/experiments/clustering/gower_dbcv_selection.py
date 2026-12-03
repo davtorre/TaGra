@@ -7,9 +7,17 @@ In the paper every method's best configuration is the valid configuration with
 the highest DBCV computed on the preprocessed matrix X ("DBCV_X").  Here the
 same rule is applied with DBCV computed on the Gower matrix ("DBCV_G", hdbscan
 validity_index(metric="precomputed", d=p_raw) on the non-noise submatrix; for
-DBSCAN on X the range-kernel Gower matrix), for the three methods of the
-control experiment.  No new clustering is run: both scores are already in
-results/dbscan_gower_results.csv (dbscan_on_gower.py).
+DBSCAN and HDBSCAN on X the range-kernel Gower matrix), for the methods of the
+control experiments: DBSCAN and HDBSCAN on X and on the Gower matrix, and
+TaGra/Gower.  No new clustering is run: both scores are already in
+results/dbscan_gower_results.csv (dbscan_on_gower.py) and
+results/hdbscan_gower_results.csv (hdbscan_on_gower.py, review 2.2.2).
+
+Caveat: DBCV_G of a Gower method is computed on the Gower matrix of its own
+kernel; methods on X are scored on the range-kernel matrix.  DBCV_G is therefore
+not one common yardstick either: on Sepsis, HDBSCAN on X and HDBSCAN on the
+quadratic-kernel Gower matrix give the identical partition (mcs=50, ARI = 1),
+scored 0.551 (DBCV_X), 0.088 (range DBCV_G) and 0.781 (quadratic DBCV_G).
 
 Validity under each yardstick: >= 2 clusters, noise < 30 %, smallest cluster
 >= 5 % of non-noise points, and DBCV >= 0.2 *on that yardstick*.
@@ -33,6 +41,7 @@ DS = {"cardiac_arrest": "CardiacArrest", "ckd": "CKD", "cleveland": "Cleveland",
       "depression_hf": "DepressionHF", "diabetes_t1": "DiabetesT1", "hcv": "HCV",
       "neuroblastoma": "Neuroblastoma", "sepsis": "Sepsis"}
 METHODS = [("dbscan_euclid", "DBSCAN"), ("dbscan_gower", "DBSCAN/Gower"),
+           ("hdbscan_euclid", "HDBSCAN"), ("hdbscan_gower", "HDBSCAN/Gower"),
            ("tagra_gower", "TaGra/Gower")]
 YARD = {"X": "dbcv", "G": "dbcv_gower"}
 
@@ -42,6 +51,10 @@ def params(r):
         return f"eps={r.t_or_eps:g}, ms={int(r.df_or_ms)}"
     if r.method == "dbscan_gower":
         return f"{r.metric}, eps={r.t_or_eps:g}, ms={int(r.df_or_ms)}"
+    if r.method == "hdbscan_euclid":
+        return f"mcs={int(r.df_or_ms)}"
+    if r.method == "hdbscan_gower":
+        return f"{r.metric}, mcs={int(r.df_or_ms)}"
     return f"{r.metric}, t={r.t_or_eps:g}, df={int(r.df_or_ms)}"
 
 
@@ -57,7 +70,9 @@ def select(d, yard):
 
 
 def main():
-    d = pd.read_csv(os.path.join(RES, "dbscan_gower_results.csv"))
+    d = pd.concat([pd.read_csv(os.path.join(RES, "dbscan_gower_results.csv")),
+                   pd.read_csv(os.path.join(RES, "hdbscan_gower_results.csv"))],
+                  ignore_index=True)
     bx, nx_ = select(d, "X")
     bg, ng = select(d, "G")
     out = pd.concat([bx, bg], ignore_index=True)
