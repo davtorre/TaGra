@@ -378,6 +378,11 @@ def preprocess_typed(
     X = np.hstack(parts).astype(np.float64)
 
     # --- 7. Optional final MinMaxScaler ---
+    # Column-wise min-max scaling is invariant to any earlier affine map of a
+    # column, so with final_minmax=True the StandardScaler of step 3 and the
+    # division of ordinal codes by their maximum have no effect on X: every
+    # continuous/ordinal column ends as (x - min) / (max - min). Kept so that X
+    # stays bit-for-bit what the reported experiments used (review 2.3.4).
     if final_minmax:
         from sklearn.preprocessing import MinMaxScaler
         X = MinMaxScaler().fit_transform(X)
