@@ -56,19 +56,22 @@ from tagra.construction.gower import GowerDistanceConstructor
 from tagra.utils import track_energy
 from make_data import make_data
 
-# Best valid Sepsis configs from results/all_results.csv (max DBCV under the
-# config_sepsis.json quality criteria).  Sim and Gower/gaussian have no valid
-# config: Sim uses the highest-DBCV config with noise < 30 % (fails only the
-# min-cluster-size criterion), Gower/gaussian the curated config.
+# Sepsis configs (round 2: refreshed after the full one-hot re-run, from
+# results/all_results.csv under the config_sepsis.json quality criteria):
+# best valid configuration (max DBCV) for dbscan, hdbscan, dist, sim and
+# gower_range; dbscan_gower is matched to gower_range (eps = t, ms = df + 1),
+# so both time the same density problem on the same Gower matrix.  KNN has no valid configuration: highest-DBCV
+# configuration with noise < 30 % (fails only the min-cluster-size criterion).
+# Gower/gaussian has no valid configuration either: curated config (as round 1).
 PARAMS = {
     "dbscan":         {"eps": 0.5, "ms": 50},
     "hdbscan":        {"mcs": 50},
-    "dist":           {"t": 1.0, "df": 23},
-    "knn":            {"k": 10, "df": 12},
-    "sim":            {"t": 0.95, "df": 23},
-    "gower_range":    {"metric": "range", "t": 0.07, "df": 14},
+    "dist":           {"t": 1.0, "df": 29},
+    "knn":            {"k": 9, "df": 11},
+    "sim":            {"t": 0.84, "df": 19},
+    "gower_range":    {"metric": "range", "t": 0.08, "df": 14},
     "gower_gaussian": {"metric": "gaussian", "t": 0.10, "df": 3},
-    "dbscan_gower":   {"metric": "range", "eps": 0.07, "ms": 15},
+    "dbscan_gower":   {"metric": "range", "eps": 0.08, "ms": 15},
 }
 METHODS = list(PARAMS)
 
