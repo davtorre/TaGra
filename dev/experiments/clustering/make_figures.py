@@ -30,7 +30,7 @@ from utils import FONTSCALE, get_palette  # noqa: E402
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-REPO_ROOT   = "/Users/davide.torre/Research/Projects/tagra"
+REPO_ROOT   = os.path.abspath(os.path.join(_HERE, "../../.."))
 RESULTS_DIR = os.path.join(REPO_ROOT, "dev/experiments/clustering/results")
 # Brief 16: the revision manuscript loads figures from review_1/figs;
 # docs/paper/figs belongs to the original submission and is left untouched.
