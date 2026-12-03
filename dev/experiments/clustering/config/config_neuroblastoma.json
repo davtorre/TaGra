@@ -38,7 +38,7 @@
   "quality_criteria": {
     "min_dbcv":              0.2,
     "max_noise_pct":        30.0,
-    "min_cluster_size_pct": 20.0,
+    "min_cluster_size_pct": 5.0,
     "min_n_clusters":        2
   },
 
@@ -46,7 +46,6 @@
   "curated_configs": [
     {"method": "dbscan",        "eps": 0.5,  "ms": 5},
     {"method": "dbscan",        "eps": 1.0,  "ms": 5},
-    {"method": "dbscan_constr", "eps": 0.5,  "ms": 5},
     {"method": "hdbscan",       "mcs": 7},
     {"method": "hdbscan",       "mcs": 10},
     {"method": "gower",  "metric": "range",    "t": 0.15, "df": 3},

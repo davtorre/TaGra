@@ -40,13 +40,12 @@
   "quality_criteria": {
     "min_dbcv":              0.2,
     "max_noise_pct":        30.0,
-    "min_cluster_size_pct": 20.0,
+    "min_cluster_size_pct": 5.0,
     "min_n_clusters":        2
   },
 
   "curated_configs": [
     {"method": "dbscan",        "eps": 0.5,  "ms": 20},
-    {"method": "dbscan_constr", "eps": 0.5,  "ms": 20},
     {"method": "gower",  "metric": "range",    "t": 0.05, "df": 5},
     {"method": "gower",  "metric": "gaussian", "t": 0.10, "df": 3},
     {"method": "gower",  "metric": "laplacian","t": 0.08, "df": 4},

@@ -48,7 +48,6 @@
   "curated_configs": [
     {"method": "dbscan",        "eps": 0.5,  "ms": 10},
     {"method": "dbscan",        "eps": 1.0,  "ms": 10},
-    {"method": "dbscan_constr", "eps": 0.5,  "ms": 10},
     {"method": "hdbscan",       "mcs": 10},
     {"method": "hdbscan",       "mcs": 15},
     {"method": "gower",  "metric": "range",    "t": 0.08, "df": 3},
