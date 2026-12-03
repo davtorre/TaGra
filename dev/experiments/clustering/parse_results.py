@@ -5,7 +5,7 @@ Parse all grid-search report files into a single CSV.
 Reads every *_report.txt under a results root directory, extracts the
 ALL RESULTS section, and writes one row per configuration with:
   dataset, method, params (JSON), n_clusters, noise_pct, min_cls_pct,
-  dbcv, sil, vm_true, vm_ref
+  dbcv, sil, vm_true, vm_ref, chi2_pval
 
 The 'method' and 'params' columns match the curated_configs format in
 the JSON config files, so rows can be pasted back into a config directly.
@@ -28,8 +28,8 @@ _PATTERNS = [
     (re.compile(r'^DBSCAN \(eps=([\d.]+), ms=(\d+)\)$'),
      lambda m: ("dbscan",        {"eps": float(m.group(1)), "ms": int(m.group(2))})),
 
-    (re.compile(r'^TaGra/DBSCANConstr \(eps=([\d.]+), ms=(\d+)\)$'),
-     lambda m: ("dbscan_constr", {"eps": float(m.group(1)), "ms": int(m.group(2))})),
+    (re.compile(r'^DBSCAN\* \(eps=([\d.]+), ms=(\d+)\)$'),
+     lambda m: ("dbscan_star",   {"eps": float(m.group(1)), "ms": int(m.group(2))})),
 
     (re.compile(r'^HDBSCAN \(mcs=(\d+)\)$'),
      lambda m: ("hdbscan",       {"mcs": int(m.group(1))})),
@@ -87,8 +87,9 @@ def parse_row(line: str):
 
     # Everything after the name field, split on whitespace
     tokens = line[54:].split()
-    # Expected: [n_clusters, noise_pct%, min_cls_pct%|N/A, dbcv|N/A, sil|N/A, vm_true, vm_ref|-]
-    if len(tokens) < 7:
+    # Expected: [n_clusters, noise_pct%, min_cls_pct%|N/A, dbcv|N/A, sil|N/A,
+    #            vm_true, vm_ref|-, chi2_pval|nan]
+    if len(tokens) < 8:
         return None
 
     try:
@@ -100,6 +101,7 @@ def parse_row(line: str):
         sil         = _float_or_none(tokens[4])
         vm_true     = _float_or_none(tokens[5])
         vm_ref      = _float_or_none(tokens[6])
+        chi2_pval   = _float_or_none(tokens[7])
     except (ValueError, IndexError):
         return None
 
@@ -117,6 +119,7 @@ def parse_row(line: str):
         "sil":         sil,
         "vm_true":     vm_true,
         "vm_ref":      vm_ref,
+        "chi2_pval":   chi2_pval,
     }
 
 
@@ -196,7 +199,7 @@ def main():
     df = pd.DataFrame(records, columns=[
         "dataset", "method", "params",
         "n_clusters", "noise_pct", "min_cls_pct",
-        "dbcv", "sil", "vm_true", "vm_ref",
+        "dbcv", "sil", "vm_true", "vm_ref", "chi2_pval",
     ])
     df.to_csv(args.out, index=False)
     print(f"\nWrote {len(df)} rows → {args.out}")

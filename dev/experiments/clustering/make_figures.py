@@ -6,10 +6,13 @@ Reads:
   dev/experiments/clustering/results/all_results.csv
   dev/experiments/clustering/results/outcome_tables.csv
 
-Writes 6 PNGs to docs/paper/figs/ at 300 dpi.
+Writes its PNGs to docs/paper/review_2/figs/ at 300 dpi (brief 16; previously
+docs/paper/figs/, which belongs to the original submission).
 """
 
 import os
+import sys
+import json
 import math
 import numpy as np
 import pandas as pd
@@ -17,20 +20,27 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
+from matplotlib.lines import Line2D
 import seaborn as sns
 from scipy import stats
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+from utils import FONTSCALE, get_palette  # noqa: E402
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
 REPO_ROOT   = "/Users/davide.torre/Research/Projects/tagra"
 RESULTS_DIR = os.path.join(REPO_ROOT, "dev/experiments/clustering/results")
-FIGS_DIR    = os.path.join(REPO_ROOT, "docs/paper/figs")
+# Brief 16: the revision manuscript loads figures from review_1/figs;
+# docs/paper/figs belongs to the original submission and is left untouched.
+FIGS_DIR    = os.path.join(REPO_ROOT, "docs/paper/review_2/figs")
 os.makedirs(FIGS_DIR, exist_ok=True)
 
 METHOD_LABELS = {
     "dbscan":        "DBSCAN",
     "hdbscan":       "HDBSCAN",
-    "dbscan_constr": "TaGra/DBSCANConstr",
+    "dbscan_star":   "DBSCAN*",
     "dist":          "TaGra/Dist",
     "knn":           "TaGra/KNN",
     "sim":           "TaGra/Sim",
@@ -48,14 +58,15 @@ DATASET_LABELS = {
     "neuroblastoma":  "Neuroblastoma",
 }
 
+_pal = get_palette()
 METHOD_COLORS = {
-    "dbscan":        "#4C72B0",
-    "hdbscan":       "#DD8452",
-    "dbscan_constr": "#55A868",
-    "dist":          "#C44E52",
-    "knn":           "#8172B2",
-    "sim":           "#937860",
-    "gower":         "#DA8BC3",
+    "dbscan":        _pal[0],   # Deep Space Blue
+    "hdbscan":       _pal[1],   # Steel Blue
+    "dbscan_star":   "#55A868", # original green (validation only, not in METHODS_COMPARE)
+    "dist":          _pal[2],   # Cornflower Ocean
+    "knn":           _pal[3],   # Classic Crimson
+    "sim":           _pal[4],   # Fiery Terracotta
+    "gower":         _pal[5],   # Golden Pollen
 }
 
 METHODS_COMPARE = ["dbscan", "hdbscan", "dist", "knn", "sim", "gower"]
@@ -63,6 +74,14 @@ DATASETS_ORDER  = list(DATASET_LABELS.keys())
 
 # Quality criteria matching config_universal.json
 QUALITY = dict(min_dbcv=0.2, max_noise_pct=30.0, min_cls_pct=5.0, min_n_clusters=2)
+
+# Best-config selection strategy for Figure 1 highlight markers.
+# True  → recursive quadrant refinement (knee-point / lexicographic selection):
+#         prefers low noise over raw DBCV ceiling; finds the config closest to
+#         the ideal corner (noise=0, DBCV=1) by iterative quadrant subdivision.
+# False → simple max-DBCV selection: picks the highest-DBCV valid config,
+#         ignoring noise fraction.
+LEXIGRAPH = False  # max-DBCV, same rule as Table 3, S13 and the outcome tests
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
@@ -99,6 +118,74 @@ def apply_quality(df):
     return df[mask].copy()
 
 
+def recursive_quadrant_best(df, noise_col, dbcv_col, noise_range, dbcv_range):
+    """Return the single best row by recursive quadrant refinement.
+
+    Repeatedly subdivides the 2D (noise%, DBCV) space into four quadrants and
+    descends into the most preferred non-empty one, in order:
+      1. upper-left  (low noise, high DBCV) — ideal corner
+      2. upper-right (high noise, high DBCV) — DBCV priority
+      3. lower-left  (low noise, low DBCV)  — noise priority
+      4. lower-right (high noise, low DBCV) — fallback
+
+    Parameters
+    ----------
+    df          : DataFrame containing noise_col and dbcv_col columns
+    noise_col   : column name for noise fraction (lower = better)
+    dbcv_col    : column name for DBCV (higher = better)
+    noise_range : (lo, hi) tuple — initial noise bounds
+    dbcv_range  : (lo, hi) tuple — initial DBCV bounds
+
+    Returns a single-row DataFrame (the best config).
+    """
+    noise_lo, noise_hi = noise_range
+    dbcv_lo,  dbcv_hi  = dbcv_range
+
+    # Filter to current box (inclusive on lo, exclusive on hi except for final)
+    in_box = df[
+        (df[noise_col] >= noise_lo) & (df[noise_col] < noise_hi) &
+        (df[dbcv_col]  >= dbcv_lo)  & (df[dbcv_col]  < dbcv_hi)
+    ]
+
+    # Include upper boundary in the top DBCV band to catch DBCV == 1.0
+    if dbcv_hi >= 1.0:
+        in_box = df[
+            (df[noise_col] >= noise_lo) & (df[noise_col] < noise_hi) &
+            (df[dbcv_col]  >= dbcv_lo)  & (df[dbcv_col] <= dbcv_hi)
+        ]
+
+    if len(in_box) == 0:
+        return in_box
+    if len(in_box) == 1:
+        return in_box
+
+    # Float-precision termination: box too small to subdivide meaningfully
+    if (noise_hi - noise_lo) < 1e-4 and (dbcv_hi - dbcv_lo) < 1e-4:
+        return in_box.sort_values([dbcv_col, noise_col],
+                                   ascending=[False, True]).head(1)
+
+    noise_mid = (noise_lo + noise_hi) / 2.0
+    dbcv_mid  = (dbcv_lo  + dbcv_hi)  / 2.0
+
+    quadrants = [
+        (noise_lo,  noise_mid, dbcv_mid, dbcv_hi),   # upper-left  — ideal
+        (noise_mid, noise_hi,  dbcv_mid, dbcv_hi),   # upper-right — DBCV priority
+        (noise_lo,  noise_mid, dbcv_lo,  dbcv_mid),  # lower-left  — noise priority
+        (noise_mid, noise_hi,  dbcv_lo,  dbcv_mid),  # lower-right — fallback
+    ]
+
+    for n_lo, n_hi, d_lo, d_hi in quadrants:
+        result = recursive_quadrant_best(
+            in_box, noise_col, dbcv_col, (n_lo, n_hi), (d_lo, d_hi)
+        )
+        if len(result) > 0:
+            return result
+
+    # All points share identical coordinates — return highest DBCV, lowest noise
+    return in_box.sort_values([dbcv_col, noise_col],
+                               ascending=[False, True]).head(1)
+
+
 def best_dbcv_matrix(df):
     """Return (methods × datasets) DataFrame of max DBCV. Expects quality-filtered df."""
     sub = df[df["method"].isin(METHODS_COMPARE)]
@@ -113,18 +200,18 @@ def best_dbcv_matrix(df):
 
 # ── Figure 1: Pareto scatter ──────────────────────────────────────────────────
 
-def fig_pareto_scatter(df_all):
+def fig_pareto_scatter(df_all, df=None):
     sub = df_all[df_all["method"].isin(METHODS_COMPARE) & df_all["dbcv"].notna()].copy()
 
     x_max = max(sub["noise_pct"].max() * 1.05, 35)
     y_min = min(sub["dbcv"].min() - 0.05, -0.1)
 
+    # ── Combined: all datasets in one panel ────────────────────────────────
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    # Shade the quality-passing region
     ax.axhspan(QUALITY["min_dbcv"], 1.05, xmin=0,
                xmax=QUALITY["max_noise_pct"] / x_max,
-               color="#e8f4e8", zorder=0, label="Quality zone")
+               color="#e8f4e8", zorder=0, label="Valid region")
 
     for method in METHODS_COMPARE:
         m_df = sub[sub["method"] == method]
@@ -140,14 +227,107 @@ def fig_pareto_scatter(df_all):
     ax.axhline(QUALITY["min_dbcv"],      color="#888888", linestyle=":",
                linewidth=1, label=f"DBCV = {QUALITY['min_dbcv']}")
 
-    ax.set_xlabel("Noise %")
-    ax.set_ylabel("DBCV")
+    ax.set_xlabel("Noise %", fontsize=13*FONTSCALE)
+    ax.set_ylabel("DBCV", fontsize=13*FONTSCALE)
     ax.set_xlim(0, x_max)
     ax.set_ylim(y_min, 1.02)
-    ax.set_title("All configurations — noise% vs DBCV")
-    ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=8)
+    ax.set_title("All configurations — noise% vs DBCV", fontsize=14*FONTSCALE)
+    ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=12*FONTSCALE)
     fig.tight_layout()
     path = os.path.join(FIGS_DIR, "fig_pareto_scatter.png")
+    fig.savefig(path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved: {path}")
+
+    # ── Faceted: one subplot per dataset ───────────────────────────────────
+    fig, axes = plt.subplots(4, 2, figsize=(10, 16), sharex=True, sharey=True)
+    axes = axes.flatten()
+
+    for ax_idx, ds in enumerate(DATASETS_ORDER):
+        ax = axes[ax_idx]
+        ds_sub = sub[sub["dataset"] == ds]
+
+        ax.axhspan(QUALITY["min_dbcv"], 1.05, xmin=0,
+                   xmax=QUALITY["max_noise_pct"] / x_max,
+                   color="#e8f4e8", zorder=0)
+        ax.axvline(QUALITY["max_noise_pct"], color="#888888", linestyle="--", linewidth=0.8)
+        ax.axhline(QUALITY["min_dbcv"],      color="#888888", linestyle=":",  linewidth=0.8)
+
+        # best quality-passing config per method (for highlight marker)
+        best_src = df if df is not None else sub
+        ds_best = (
+            best_src[best_src["dataset"] == ds & best_src["method"].isin(METHODS_COMPARE)]
+            if df is None
+            else best_src[(best_src["dataset"] == ds) & (best_src["method"].isin(METHODS_COMPARE))]
+        )
+        if LEXIGRAPH:
+            best_rows = []
+            for method in METHODS_COMPARE:
+                m_pts = ds_best[ds_best["method"] == method]
+                if m_pts.empty:
+                    continue
+                best = recursive_quadrant_best(
+                    m_pts, "noise_pct", "dbcv",
+                    noise_range=(0.0, QUALITY["max_noise_pct"]),
+                    dbcv_range=(QUALITY["min_dbcv"], 1.0),
+                )
+                if not best.empty:
+                    best_rows.append(best)
+            best_per_method = pd.concat(best_rows) if best_rows else pd.DataFrame()
+        else:
+            best_per_method = (
+                ds_best.sort_values("dbcv", ascending=False)
+                       .groupby("method", as_index=False)
+                       .first()
+            )
+
+        for method in METHODS_COMPARE:
+            m_df = ds_sub[ds_sub["method"] == method]
+            ax.scatter(
+                m_df["noise_pct"], m_df["dbcv"],
+                color=METHOD_COLORS[method],
+                label=METHOD_LABELS[method],
+                s=20, alpha=0.7, edgecolors="none",
+            )
+            # highlight best config
+            bp = (best_per_method[best_per_method["method"] == method]
+                  if not best_per_method.empty and "method" in best_per_method.columns
+                  else pd.DataFrame())
+            if not bp.empty:
+                ax.scatter(
+                    bp["noise_pct"], bp["dbcv"],
+                    color=METHOD_COLORS[method],
+                    s=120, edgecolors="black", linewidths=1.2, zorder=5,
+                )
+
+        ax.set_title(DATASET_LABELS[ds], fontsize=13*FONTSCALE)
+        ax.set_xlim(0, x_max)
+        ax.set_ylim(y_min, 1.02)
+        ax.tick_params(labelsize=11*FONTSCALE)
+        if ax_idx % 2 == 0:
+            ax.set_ylabel("DBCV", fontsize=12*FONTSCALE)
+        if ax_idx >= 6:
+            ax.set_xlabel("Noise %", fontsize=12*FONTSCALE)
+
+    method_handles = [
+        Line2D([0], [0], marker="o", color="w", markerfacecolor=METHOD_COLORS[m],
+               markersize=7, label=METHOD_LABELS[m])
+        for m in METHODS_COMPARE
+    ]
+    threshold_handles = [
+        Line2D([0], [0], color="#888888", linestyle="--", linewidth=1,
+               label=f"noise = {QUALITY['max_noise_pct']:.0f}%"),
+        Line2D([0], [0], color="#888888", linestyle=":",  linewidth=1,
+               label=f"DBCV = {QUALITY['min_dbcv']}"),
+        mpatches.Patch(color="#e8f4e8", label="Valid region"),
+    ]
+    fig.legend(handles=method_handles + threshold_handles,
+               loc="lower center", ncol=5, fontsize=12*FONTSCALE,
+               bbox_to_anchor=(0.5, -0.01))
+
+    fig.suptitle("All configurations — noise% vs DBCV (per dataset)", fontsize=15*FONTSCALE, y = 1.0)
+    fig.tight_layout(rect=[0, 0.07, 1, 1])
+    path = os.path.join(FIGS_DIR, "fig_pareto_scatter_faceted.png")
     fig.savefig(path, dpi=300, bbox_inches="tight")
     plt.close(fig)
     print(f"Saved: {path}")
@@ -166,21 +346,21 @@ def fig_best_dbcv_heatmap(df):
     im = ax.imshow(data, cmap=cmap, aspect="auto", vmin=0.2, vmax=1.0)
 
     ax.set_xticks(range(len(DATASETS_ORDER)))
-    ax.set_xticklabels([DATASET_LABELS[d] for d in DATASETS_ORDER], rotation=30, ha="right", fontsize=9)
+    ax.set_xticklabels([DATASET_LABELS[d] for d in DATASETS_ORDER], rotation=30, ha="right", fontsize=13*FONTSCALE)
     ax.set_yticks(range(len(METHODS_COMPARE)))
-    ax.set_yticklabels([METHOD_LABELS[m] for m in METHODS_COMPARE], fontsize=9)
+    ax.set_yticklabels([METHOD_LABELS[m] for m in METHODS_COMPARE], fontsize=13*FONTSCALE)
 
     for i in range(len(METHODS_COMPARE)):
         for j in range(len(DATASETS_ORDER)):
             v = data[i, j]
             if np.isnan(v):
-                ax.text(j, i, "n/a", ha="center", va="center", fontsize=8, color="#999999")
+                ax.text(j, i, "n/a", ha="center", va="center", fontsize=12*FONTSCALE, color="#999999")
             else:
                 color = "white" if v < 0.6 else "black"
-                ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=8, color=color)
+                ax.text(j, i, f"{v:.2f}", ha="center", va="center", fontsize=12*FONTSCALE, color=color)
 
     fig.colorbar(im, ax=ax, label="DBCV", fraction=0.03, pad=0.02)
-    ax.set_title("Best DBCV — method × dataset")
+    ax.set_title("Best DBCV — method × dataset", fontsize=14*FONTSCALE)
     fig.tight_layout()
     path = os.path.join(FIGS_DIR, "fig_best_dbcv_heatmap.png")
     fig.savefig(path, dpi=300, bbox_inches="tight")
@@ -191,23 +371,33 @@ def fig_best_dbcv_heatmap(df):
 # ── Figure 3: Equivalence check ───────────────────────────────────────────────
 
 def fig_equivalence_check(df):
-    sub = df[df["method"] == "dbscan_constr"].copy()
-    if sub.empty:
-        print("  [skip] no dbscan_constr results — Fig 3 will show empty bars")
-    # Best config per dataset: highest vm_ref (DBSCANConstr vs DBSCAN labels)
-    sub_valid = sub[sub["vm_ref"].notna() & (sub["n_clusters"] >= 1)]
-    best = (
-        sub_valid.sort_values("vm_ref", ascending=False)
-                 .groupby("dataset", as_index=False)
-                 .first()
-    )
+    # The pinned DBSCAN* (eps, ms) rows tell us which TaGra/Dist row
+    # (t=eps, df=ms-1) is the equivalence-check partner for each dataset —
+    # "dist" also holds unrelated grid-sweep rows, so we can't just filter
+    # by method name.
+    stars = df[df["method"] == "dbscan_star"].copy()
+    if stars.empty:
+        print("  [skip] no dbscan_star results — Fig 3 will show empty bars")
+    dist_rows = df[df["method"] == "dist"].copy()
+
+    def _match_vm_ref(ds_stars):
+        best_vm = float("nan")
+        for _, srow in ds_stars.iterrows():
+            eps, ms = json.loads(srow["params"])["eps"], json.loads(srow["params"])["ms"]
+            ds_dist = dist_rows[dist_rows["dataset"] == srow["dataset"]]
+            for _, drow in ds_dist.iterrows():
+                p = json.loads(drow["params"])
+                if p["t"] == eps and p["df"] == ms - 1 and pd.notna(drow["vm_ref"]):
+                    best_vm = max(best_vm, float(drow["vm_ref"])) if not math.isnan(best_vm) \
+                        else float(drow["vm_ref"])
+        return best_vm
 
     vm_vals = []
     for ds in DATASETS_ORDER:
-        row = best[best["dataset"] == ds]
-        vm_vals.append(float(row["vm_ref"].iloc[0]) if len(row) else float("nan"))
+        ds_stars = stars[stars["dataset"] == ds]
+        vm_vals.append(_match_vm_ref(ds_stars) if len(ds_stars) else float("nan"))
 
-    colors = [METHOD_COLORS["dbscan_constr"] if not math.isnan(v) else "#cccccc"
+    colors = [METHOD_COLORS["dbscan_star"] if not math.isnan(v) else "#cccccc"
               for v in vm_vals]
     fig, ax = plt.subplots(figsize=(10, 4))
     bar_heights = [v if not math.isnan(v) else 0.0 for v in vm_vals]
@@ -215,15 +405,15 @@ def fig_equivalence_check(df):
 
     for i, (v, ds) in enumerate(zip(vm_vals, DATASETS_ORDER)):
         if math.isnan(v):
-            ax.text(i, 0.02, "n/a", ha="center", va="bottom", fontsize=8, color="#888888")
+            ax.text(i, 0.02, "n/a", ha="center", va="bottom", fontsize=12*FONTSCALE, color="#888888")
 
     ax.axhline(1.0, color="red", linestyle="--", linewidth=1.5, label="V-measure = 1.0")
     ax.set_xticks(range(len(DATASETS_ORDER)))
-    ax.set_xticklabels([DATASET_LABELS[d] for d in DATASETS_ORDER], rotation=20, ha="right", fontsize=9)
+    ax.set_xticklabels([DATASET_LABELS[d] for d in DATASETS_ORDER], rotation=20, ha="right", fontsize=13*FONTSCALE)
     ax.set_ylim(0, 1.08)
-    ax.set_ylabel("V-measure (DBSCANConstr vs DBSCAN)")
-    ax.set_title("TaGra/DBSCANConstr ≡ DBSCAN: V-measure by dataset")
-    ax.legend(fontsize=9)
+    ax.set_ylabel("V-measure (TaGra/Dist vs DBSCAN*)", fontsize=13*FONTSCALE)
+    ax.set_title("TaGra/Dist ≡ DBSCAN* (δ=m-1): V-measure by dataset", fontsize=14*FONTSCALE)
+    ax.legend(fontsize=13*FONTSCALE)
     fig.tight_layout()
     path = os.path.join(FIGS_DIR, "fig_equivalence_check.png")
     fig.savefig(path, dpi=300, bbox_inches="tight")
@@ -250,13 +440,13 @@ def fig_noise_boxplot(df_all):
 
     ax.axhline(QUALITY["max_noise_pct"], color="#888888", linestyle="--",
                linewidth=1.2, label=f"noise threshold ({QUALITY['max_noise_pct']:.0f}%)")
-    ax.legend(fontsize=9)
+    ax.legend(fontsize=13*FONTSCALE)
 
     ax.set_xticks(range(1, len(METHODS_COMPARE) + 1))
-    ax.set_xticklabels([METHOD_LABELS[m] for m in METHODS_COMPARE], rotation=20, ha="right", fontsize=9)
+    ax.set_xticklabels([METHOD_LABELS[m] for m in METHODS_COMPARE], rotation=20, ha="right", fontsize=13*FONTSCALE)
     ax.set_ylim(0, y_max)
-    ax.set_ylabel("Noise %")
-    ax.set_title("Noise% distribution per method (all configurations)")
+    ax.set_ylabel("Noise %", fontsize=13*FONTSCALE)
+    ax.set_title("Noise% distribution per method (all configurations)", fontsize=14*FONTSCALE)
     fig.tight_layout()
     path = os.path.join(FIGS_DIR, "fig_noise_boxplot.png")
     fig.savefig(path, dpi=300, bbox_inches="tight")
@@ -340,27 +530,27 @@ def fig_outcome_per_cluster(df, oc):
                 ax.text(
                     min(row["outcome_rate"] - 0.01, 0.97), i,
                     f"n={row['n']}", ha="right", va="center",
-                    fontsize=6, color="white", fontweight="bold",
+                    fontsize=10*FONTSCALE, color="white", fontweight="bold",
                 )
 
         if not math.isnan(overall_rate):
             ax.axvline(overall_rate, color="#555555", linestyle="--", linewidth=1, alpha=0.7)
             ax.text(
                 overall_rate + 0.01, len(rows) - 0.5, "overall",
-                fontsize=6, color="#555555", va="top",
+                fontsize=10*FONTSCALE, color="#555555", va="top",
             )
 
         labels = ["Noise" if r["cluster"] == -1 else str(r["cluster"]) for _, r in rows.iterrows()]
         ax.set_yticks(ys)
-        ax.set_yticklabels(labels, fontsize=7)
+        ax.set_yticklabels(labels, fontsize=11*FONTSCALE)
         ax.set_xlim(0, 1.05)
         ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{int(x*100)}%"))
-        ax.tick_params(axis="x", labelsize=7)
-        ax.set_title(f"{DATASET_LABELS[ds]}\n{METHOD_LABELS.get(method, method)}, {pval_str}", fontsize=8)
+        ax.tick_params(axis="x", labelsize=11*FONTSCALE)
+        ax.set_title(f"{DATASET_LABELS[ds]}\n{METHOD_LABELS.get(method, method)}, {pval_str}", fontsize=12*FONTSCALE)
         if ax_idx >= 4:
-            ax.set_xlabel("Outcome rate", fontsize=7)
+            ax.set_xlabel("Outcome rate", fontsize=11*FONTSCALE)
 
-    fig.suptitle("Outcome rate per cluster — best method per dataset", fontsize=12)
+    fig.suptitle("Outcome rate per cluster — best method per dataset", fontsize=16*FONTSCALE)
     fig.tight_layout(h_pad=2.5, w_pad=1.5)
     path = os.path.join(FIGS_DIR, "fig_outcome_per_cluster.png")
     fig.savefig(path, dpi=300, bbox_inches="tight")
@@ -391,9 +581,9 @@ def fig_chi2_heatmap(oc):
     im = ax.imshow(log_data, cmap=cmap, aspect="auto", vmin=0, vmax=4)
 
     ax.set_xticks(range(len(DATASETS_ORDER)))
-    ax.set_xticklabels([DATASET_LABELS[d] for d in DATASETS_ORDER], rotation=30, ha="right", fontsize=9)
+    ax.set_xticklabels([DATASET_LABELS[d] for d in DATASETS_ORDER], rotation=30, ha="right", fontsize=13*FONTSCALE)
     ax.set_yticks(range(len(METHODS_COMPARE)))
-    ax.set_yticklabels([METHOD_LABELS[m] for m in METHODS_COMPARE], fontsize=9)
+    ax.set_yticklabels([METHOD_LABELS[m] for m in METHODS_COMPARE], fontsize=13*FONTSCALE)
 
     for i, m in enumerate(METHODS_COMPARE):
         for j, ds in enumerate(DATASETS_ORDER):
@@ -402,12 +592,12 @@ def fig_chi2_heatmap(oc):
             except (KeyError, TypeError, ValueError):
                 v = float("nan")
             if math.isnan(v):
-                ax.text(j, i, "n/a", ha="center", va="center", fontsize=7, color="#888888")
+                ax.text(j, i, "n/a", ha="center", va="center", fontsize=11*FONTSCALE, color="#888888")
             else:
                 ann = "< 0.001" if v < 0.001 else f"{v:.2f}"
                 lv = -math.log10(v) if v > 0 else 4
                 txt_color = "white" if lv > 2.5 else "black"
-                ax.text(j, i, ann, ha="center", va="center", fontsize=7, color=txt_color)
+                ax.text(j, i, ann, ha="center", va="center", fontsize=11*FONTSCALE, color=txt_color)
                 if v < 0.05:
                     rect = mpatches.FancyBboxPatch(
                         (j - 0.48, i - 0.48), 0.96, 0.96,
@@ -418,7 +608,7 @@ def fig_chi2_heatmap(oc):
                     ax.add_patch(rect)
 
     fig.colorbar(im, ax=ax, label="−log₁₀(p)", fraction=0.03, pad=0.02)
-    ax.set_title("Clinical significance — chi-square p-value (outcome × cluster)")
+    ax.set_title("Clinical significance — chi-square p-value (outcome × cluster)", fontsize=14*FONTSCALE)
     fig.tight_layout()
     path = os.path.join(FIGS_DIR, "fig_chi2_heatmap.png")
     fig.savefig(path, dpi=300, bbox_inches="tight")
@@ -509,7 +699,7 @@ if __name__ == "__main__":
     print(f"  outcome_tables: {len(oc)} rows")
 
     print("\n── Fig 1: Pareto scatter ──")
-    fig_pareto_scatter(df_all)
+    fig_pareto_scatter(df_all, df)
 
     print("\n── Fig 2: Best DBCV heatmap ──")
     fig_best_dbcv_heatmap(df)

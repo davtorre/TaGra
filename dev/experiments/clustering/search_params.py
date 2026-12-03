@@ -560,8 +560,6 @@ def _print_json_snippet(rows: list[dict], sort_key: str, top: int,
     print('  "curated_configs" entries:')
     for r in unique:
         print(f"    {_json_entry(r)},")
-        if r["method"] == "dbscan":
-            print(f'    {{"method": "dbscan_constr", "eps": {r["eps"]}, "ms": {r["ms"]}}},')
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -843,8 +841,6 @@ def main() -> None:
         print('  "curated_configs": [')
         for r in combined:
             print(f"    {_json_entry(r)},")
-            if r["method"] == "dbscan":
-                print(f'    {{"method": "dbscan_constr", "eps": {r["eps"]}, "ms": {r["ms"]}}},')
 
         print("  ]")
 

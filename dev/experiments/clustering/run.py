@@ -4,7 +4,7 @@ Unified clustering comparison pipeline.
 
 Loads a preprocessed bundle (.npz + _meta.json) produced by a preprocess_*.py
 script, then:
-  1. Runs DBSCAN references and DBSCANConstructor equivalence (pinned in config)
+  1. Runs DBSCAN* vs. TaGra/Dist (δ=m-1) equivalence (pinned in config)
   2. Runs HDBSCAN (mcs values from config)
   3. If exhaustive_grid=true: full Gower / Similarity / KNN / Distance grid sweeps
   4. Runs a curated comparison table (configs from JSON, always)
@@ -40,7 +40,6 @@ sys.path.insert(0, PREPROCESSING)
 from tagra.construction.distance import DistanceThresholdConstructor
 from tagra.construction.knn import KNNConstructor
 from tagra.construction.similarity import SimilarityThresholdConstructor
-from tagra.construction.dbscan import DBSCANGraphConstructor
 from tagra.construction.gower import GowerDistanceConstructor
 from tagra.utils import track_energy
 
@@ -62,12 +61,12 @@ except ImportError:
 # ── Method key extraction ─────────────────────────────────────────────────────
 
 _METHOD_KEY_MAP = [
-    ("TaGra/DBSCANConstr (", "dbscan_constr"),
     ("TaGra/Gower (",        "gower"),
     ("TaGra/Sim (",          "sim"),
     ("TaGra/KNN (",          "knn"),
     ("TaGra/Dist (",         "dist"),
     ("HDBSCAN (",            "hdbscan"),
+    ("DBSCAN* (",            "dbscan_star"),
     ("DBSCAN (",             "dbscan"),
 ]
 
@@ -80,21 +79,29 @@ def _method_key(name):
 
 # ── Outcome table ─────────────────────────────────────────────────────────────
 
+def chi2_outcome_pval(cluster_labels, y_true):
+    cluster_labels = np.asarray(cluster_labels)
+    y_true = np.asarray(y_true)
+    non_noise = cluster_labels != -1
+    if non_noise.sum() == 0:
+        return float("nan")
+    sub_labels = cluster_labels[non_noise]
+    sub_y = y_true[non_noise]
+    if len(np.unique(sub_labels)) < 2 or len(np.unique(sub_y)) < 2:
+        return float("nan")
+    contingency = pd.crosstab(sub_labels, sub_y)
+    try:
+        _, pval, _, _ = stats.chi2_contingency(contingency)
+        return pval
+    except Exception:
+        return float("nan")
+
+
 def compute_outcome_table(cluster_labels, y_true, dataset_name, method_name):
     cluster_labels = np.asarray(cluster_labels)
     y_true = np.asarray(y_true)
 
-    non_noise = cluster_labels != -1
-    chi2_pval = float("nan")
-    if non_noise.sum() > 0:
-        sub_labels = cluster_labels[non_noise]
-        sub_y = y_true[non_noise]
-        if len(np.unique(sub_labels)) >= 2 and len(np.unique(sub_y)) >= 2:
-            contingency = pd.crosstab(sub_labels, sub_y)
-            try:
-                _, chi2_pval, _, _ = stats.chi2_contingency(contingency)
-            except Exception:
-                chi2_pval = float("nan")
+    chi2_pval = chi2_outcome_pval(cluster_labels, y_true)
 
     rows = []
     for c in sorted(set(cluster_labels)):
@@ -152,20 +159,14 @@ def graph_cluster(G, n, df_val):
         cid += 1
     return lbl
 
-def dbscan_constructor_labels(X, eps, min_samples):
-    n = len(X)
-    G = nx.DiGraph()
-    G.add_nodes_from(range(n))
-    DBSCANGraphConstructor(eps=eps, min_samples=min_samples, verbose=False).construct(G, X)
-    lbl = np.full(n, -1)
-    cid = 0
-    for comp in nx.weakly_connected_components(G):
-        if len(comp) == 1:
-            node = next(iter(comp))
-            if G.in_degree(node) == 0 and G.out_degree(node) == 0:
-                continue
-        for node in comp: lbl[node] = cid
-        cid += 1
+def dbscan_star_labels(X, eps, min_samples):
+    """DBSCAN* labels (Campello et al. 2013): standard DBSCAN with every
+    non-core point (border or noise) forced to noise."""
+    db = DBSCAN(eps=eps, min_samples=min_samples).fit(X)
+    lbl = db.labels_.copy()
+    core_mask = np.zeros(len(X), dtype=bool)
+    core_mask[db.core_sample_indices_] = True
+    lbl[~core_mask] = -1
     return lbl
 
 
@@ -193,6 +194,7 @@ def record(name, X, lbl, true_lbl, ref_lbl=None, energy_wh=None, emissions_grams
         "sil":              sil(X, lbl),
         "vm_true":          vm(true_lbl, lbl),
         "vm_ref":           vm(ref_lbl, lbl) if ref_lbl is not None else None,
+        "chi2_pval":        chi2_outcome_pval(lbl, true_lbl),
         "energy_wh":        energy_wh,
         "emissions_grams":  emissions_grams,
         "labels":           lbl,
@@ -202,32 +204,32 @@ def fmt(v, w=7):
     return f"{v:{w}.4f}" if v is not None else " " * (w - 3) + "N/A"
 
 HDR = (f"{'Method':<52} {'Cl':>4} {'Noise%':>7} {'MinCls%':>8} "
-       f"{'DBCV':>8} {'Sil':>8} {'Vm(true)':>9} {'Vm(ref)':>8} "
+       f"{'DBCV':>8} {'Sil':>8} {'Vm(true)':>9} {'Vm(ref)':>8} {'Chi2P':>8} "
        f"{'Energy(Wh)':>12} {'CO2eq(g)':>12}")
-SEP = "-" * 141
+SEP = "-" * 150
 
-def _fmt_energy(v, w=12, skip_codecarbon=False):
+def _fmt_energy(v, w=12, skip_codecarbon=True):
     if v is not None:
         return f"{v:{w}.6f}"
     label = "[skipped]" if skip_codecarbon else "N/A"
     return label.rjust(w)
 
-def print_row(r, show_vm_ref=False, skip_codecarbon=False):
+def print_row(r, show_vm_ref=False, skip_codecarbon=True):
     vr  = fmt(r["vm_ref"]) if show_vm_ref and r.get("vm_ref") is not None else "       -"
     mc  = f"{r['min_cls_pct']:>6.1f}%" if r.get("min_cls_pct") is not None else "     N/A"
     print(f"  {r['name']:<52} {r['n_clusters']:>4} {r['noise_pct']:>6.1f}%"
           f" {mc:>8} {fmt(r['dbcv']):>8} {fmt(r['sil']):>8}"
-          f" {fmt(r['vm_true']):>9} {vr:>8}"
+          f" {fmt(r['vm_true']):>9} {vr:>8} {fmt(r.get('chi2_pval')):>8}"
           f" {_fmt_energy(r.get('energy_wh'), skip_codecarbon=skip_codecarbon):>12}"
           f" {_fmt_energy(r.get('emissions_grams'), skip_codecarbon=skip_codecarbon):>12}")
 
-def print_section(title, rows, show_vm_ref=False, skip_codecarbon=False):
+def print_section(title, rows, show_vm_ref=False, skip_codecarbon=True):
     print(f"\n{'─'*78}\n{title}")
     print(HDR); print(SEP)
     for r in rows:
         print_row(r, show_vm_ref, skip_codecarbon=skip_codecarbon)
 
-def top3_summary(valid, fh=None, skip_codecarbon=False):
+def top3_summary(valid, fh=None, skip_codecarbon=True):
     metrics = [
         ("Lowest Noise%", lambda r: r["noise_pct"],                                False),
         ("Highest DBCV",  lambda r: r["dbcv"]    if r["dbcv"] is not None else -999, True),
@@ -243,7 +245,7 @@ def top3_summary(valid, fh=None, skip_codecarbon=False):
             lines.append(
                 f"  {r['name']:<52} {r['n_clusters']:>4} {r['noise_pct']:>6.1f}%"
                 f" {mc:>8} {fmt(r['dbcv']):>8} {fmt(r['sil']):>8}"
-                f" {fmt(r['vm_true']):>9} {vr:>8}"
+                f" {fmt(r['vm_true']):>9} {vr:>8} {fmt(r.get('chi2_pval')):>8}"
                 f" {_fmt_energy(r.get('energy_wh'), skip_codecarbon=skip_codecarbon):>12}"
                 f" {_fmt_energy(r.get('emissions_grams'), skip_codecarbon=skip_codecarbon):>12}"
             )
@@ -256,7 +258,7 @@ def top3_summary(valid, fh=None, skip_codecarbon=False):
 
 # ── Curated comparison ────────────────────────────────────────────────────────
 
-def run_curated(cfg, X, X_raw, gower_ftypes, true_labels, ref_lbl_A, n, skip_codecarbon=False):
+def run_curated(cfg, X, X_raw, gower_ftypes, true_labels, ref_lbl_A, n, skip_codecarbon=True):
     """Execute all entries in cfg['curated_configs'] and return result records."""
     rows = []
     for item in cfg.get("curated_configs", []):
@@ -267,11 +269,6 @@ def run_curated(cfg, X, X_raw, gower_ftypes, true_labels, ref_lbl_A, n, skip_cod
             lbl, ew, eg = track_energy(DBSCAN(eps=p["eps"], min_samples=p["ms"]).fit_predict, X, skip=skip_codecarbon)
             name = f"DBSCAN (eps={p['eps']}, ms={p['ms']})"
             r    = record(name, X, lbl, true_labels, energy_wh=ew, emissions_grams=eg)
-
-        elif method == "dbscan_constr":
-            lbl, ew, eg = track_energy(dbscan_constructor_labels, X, p["eps"], p["ms"], skip=skip_codecarbon)
-            name = f"TaGra/DBSCANConstr (eps={p['eps']}, ms={p['ms']})"
-            r    = record(name, X, lbl, true_labels, ref_lbl=ref_lbl_A, energy_wh=ew, emissions_grams=eg)
 
         elif method == "hdbscan":
             if not HDBSCAN_AVAILABLE:
@@ -328,7 +325,7 @@ def run_curated(cfg, X, X_raw, gower_ftypes, true_labels, ref_lbl_A, n, skip_cod
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
-def main(bundle_path, meta_path, cfg, show_top3=False, skip_codecarbon=False):
+def main(bundle_path, meta_path, cfg, show_top3=False, skip_codecarbon=True):
     # ── Load bundle ───────────────────────────────────────────────────────
     bundle      = np.load(bundle_path)
     X           = bundle["X"]
@@ -379,16 +376,26 @@ def main(bundle_path, meta_path, cfg, show_top3=False, skip_codecarbon=False):
         all_results.append(r)
     print_section("DBSCAN references", dbscan_ref_rows, skip_codecarbon=skip_codecarbon)
 
-    # ── TaGra DBSCANConstructor equivalence ───────────────────────────────
+    # ── DBSCAN* vs. TaGra/Dist (δ=m-1) equivalence ─────────────────────────
     eq_rows = []
     for item in dbscan_ref_items:
         eps, ms = item["eps"], item["ms"]
-        lbl_eq, ew, eg = track_energy(dbscan_constructor_labels, X, eps, ms, skip=skip_codecarbon)
-        r = record(f"TaGra/DBSCANConstr (eps={eps}, ms={ms})",
-                   X, lbl_eq, true_labels, ref_lbl=dbscan_refs[(eps, ms)], energy_wh=ew, emissions_grams=eg)
-        eq_rows.append(r)
-        all_results.append(r)
-    print_section("TaGra DBSCANConstructor equivalence", eq_rows, show_vm_ref=True, skip_codecarbon=skip_codecarbon)
+        lbl_star, ew, eg = track_energy(dbscan_star_labels, X, eps, ms, skip=skip_codecarbon)
+        r_star = record(f"DBSCAN* (eps={eps}, ms={ms})", X, lbl_star, true_labels,
+                         energy_wh=ew, emissions_grams=eg)
+        eq_rows.append(r_star)
+        all_results.append(r_star)
+
+        def _dist_eq(eps=eps, ms=ms):
+            G = make_graph(n)
+            DistanceThresholdConstructor(distance_threshold=eps, verbose=False).construct(G, X)
+            return graph_cluster(G, n, ms - 1)
+        lbl_dist, ew, eg = track_energy(_dist_eq, skip=skip_codecarbon)
+        r_dist = record(f"TaGra/Dist (t={eps},df={ms-1})", X, lbl_dist, true_labels,
+                         ref_lbl=lbl_star, energy_wh=ew, emissions_grams=eg)
+        eq_rows.append(r_dist)
+        all_results.append(r_dist)
+    print_section("DBSCAN* vs. TaGra/Dist (δ=m-1) equivalence", eq_rows, show_vm_ref=True, skip_codecarbon=skip_codecarbon)
 
     # Ref A label for all "Vm(ref)" columns = first DBSCAN reference
     ref_lbl_A = dbscan_ref_rows[0]["labels"] if dbscan_ref_rows else np.zeros(n, dtype=int)
@@ -642,7 +649,7 @@ def main(bundle_path, meta_path, cfg, show_top3=False, skip_codecarbon=False):
     report_path = os.path.join(output_dir, f"{dataset_id}_report.txt")
 
     def _write_section(fh, title, rows, show_vm_ref=False):
-        fh.write("=" * 141 + "\n")
+        fh.write("=" * 150 + "\n")
         fh.write(title + "\n")
         fh.write(HDR + "\n" + SEP + "\n")
         for r in rows:
@@ -651,7 +658,7 @@ def main(bundle_path, meta_path, cfg, show_top3=False, skip_codecarbon=False):
             fh.write(
                 f"  {r['name']:<52} {r['n_clusters']:>4} {r['noise_pct']:>6.1f}%"
                 f" {mc:>8} {fmt(r['dbcv']):>8} {fmt(r['sil']):>8}"
-                f" {fmt(r['vm_true']):>9} {vr:>8}"
+                f" {fmt(r['vm_true']):>9} {vr:>8} {fmt(r.get('chi2_pval')):>8}"
                 f" {_fmt_energy(r.get('energy_wh'), skip_codecarbon=skip_codecarbon):>12}"
                 f" {_fmt_energy(r.get('emissions_grams'), skip_codecarbon=skip_codecarbon):>12}\n"
             )
@@ -697,11 +704,16 @@ def main(bundle_path, meta_path, cfg, show_top3=False, skip_codecarbon=False):
         top3_summary(valid_low, skip_codecarbon=skip_codecarbon)
 
     # ── Write outcome_tables.csv ───────────────────────────────────────────
-    if all_outcome_rows:
-        outcome_csv = os.path.join(results_dir, "outcome_tables.csv")
-        df_out = pd.DataFrame(all_outcome_rows)
-        write_header = not os.path.exists(outcome_csv)
-        df_out.to_csv(outcome_csv, mode="a", header=write_header, index=False)
+    outcome_csv = os.path.join(results_dir, "outcome_tables.csv")
+    df_out = pd.DataFrame(all_outcome_rows)
+    # Drop any pre-existing rows for this dataset so re-runs replace
+    # (rather than duplicate, or leave stale) its block, even if this run
+    # produces zero outcome rows for the dataset.
+    if os.path.exists(outcome_csv):
+        df_existing = pd.read_csv(outcome_csv)
+        df_existing = df_existing[df_existing["dataset"] != dataset_id]
+        df_out = pd.concat([df_existing, df_out], ignore_index=True)
+    df_out.to_csv(outcome_csv, mode="w", header=True, index=False)
 
     print(f"\nReport saved: {report_path}")
     print(f"Total configurations tested: {len(all_results)}")
@@ -718,8 +730,9 @@ if __name__ == "__main__":
                         help="Path to dataset JSON config file")
     parser.add_argument("--top", action="store_true",
                         help="Print top-3 results per metric at the end")
-    parser.add_argument("--skip-codecarbon", action="store_true",
-                        help="Skip CodeCarbon energy/emissions tracking (shows [skipped] in reports)")
+    parser.add_argument("--codecarbon", action="store_true",
+                        help="Enable CodeCarbon energy/emissions tracking "
+                             "(off by default; shows [skipped] in reports otherwise)")
     args = parser.parse_args()
 
     meta_path = args.meta or args.bundle.replace("_bundle.npz", "_meta.json")
@@ -727,4 +740,4 @@ if __name__ == "__main__":
     with open(args.config) as _f:
         _cfg = json.load(_f)
 
-    main(args.bundle, meta_path, _cfg, show_top3=args.top, skip_codecarbon=args.skip_codecarbon)
+    main(args.bundle, meta_path, _cfg, show_top3=args.top, skip_codecarbon=not args.codecarbon)
