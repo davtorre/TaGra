@@ -22,7 +22,8 @@ Properties. *Biometrics*, 27(4), 857–871.
 """
 
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
+import warnings
 import numpy as np
 import networkx as nx
 
@@ -168,19 +169,16 @@ class GowerDistanceConstructor(GraphConstructor):
     def method_name(self) -> str:
         return "gower"
 
-    def construct(
+    def edge_index(
         self,
-        G: nx.Graph,
         values: np.ndarray,
         **kwargs,
-    ) -> None:
+    ) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Add undirected edges based on Gower distance threshold.
+        Pairs of distinct nodes with Gower distance ``<= distance_threshold``.
 
         Parameters
         ----------
-        G : nx.Graph
-            NetworkX graph with nodes already added.
         values : np.ndarray
             Feature matrix of shape ``(n_nodes, n_features)``.
         **kwargs
@@ -194,6 +192,18 @@ class GowerDistanceConstructor(GraphConstructor):
         self.validate_input(values)
 
         n, p = values.shape
+
+        if self.feature_types is None or None in self.feature_types:
+            n_inf = p if self.feature_types is None else sum(
+                t is None for t in self.feature_types)
+            warnings.warn(
+                f"GowerDistanceConstructor: {n_inf} feature type(s) inferred from "
+                f"the data. Integer columns with at most 10 distinct values are "
+                f"inferred as 'nominal', so ordinal scores and counts lose their "
+                f"order, and 'ordinal' is never inferred. Pass feature_types "
+                f"explicitly, one entry per column.",
+                UserWarning, stacklevel=3,
+            )
 
         if self.feature_types is None:
             feature_types = GowerDistanceConstructor._infer_feature_types(values)
@@ -242,21 +252,30 @@ class GowerDistanceConstructor(GraphConstructor):
 
         D = self._gower_matrix(values.astype(float), feature_types)
 
-        # Lower triangle mask (i > j) to avoid duplicate edges
-        mask = np.tril(D <= self.distance_threshold, k=-1)
-        rows, cols = np.where(mask)
+        # Lower triangle (i > j): each undirected pair once, no self-loops.
+        return np.nonzero(np.tril(D <= self.distance_threshold, k=-1))
 
-        n_edges_added = 0
-        for i, j in zip(rows, cols):
-            if not G.has_edge(i, j):
-                G.add_edge(i, j)
-                n_edges_added += 1
+    def construct(
+        self,
+        G: nx.Graph,
+        values: np.ndarray,
+        **kwargs,
+    ) -> None:
+        """
+        Add undirected edges based on Gower distance threshold.
 
-        if self.verbose:
-            print(
-                f"{datetime.now()}: Added {n_edges_added} edges "
-                f"(threshold={self.distance_threshold})."
-            )
+        Parameters
+        ----------
+        G : nx.Graph
+            NetworkX graph with nodes already added.
+        values : np.ndarray
+            Feature matrix of shape ``(n_nodes, n_features)``.
+        **kwargs
+            Additional parameters (ignored).
+        """
+        rows, cols = self.edge_index(values)
+        self._add_edges(G, rows, cols)
+
 
     # ------------------------------------------------------------------
     # Internal helpers

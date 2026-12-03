@@ -5,7 +5,7 @@ This module provides graph construction using K-nearest neighbors algorithm.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Tuple
 import numpy as np
 import networkx as nx
 from scipy.spatial import cKDTree
@@ -41,6 +41,50 @@ class KNNConstructor(GraphConstructor):
     def method_name(self) -> str:
         return "knn"
 
+    def edge_index(
+        self,
+        values: np.ndarray,
+        k: Optional[int] = None,
+        **kwargs
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Edges from each node to its k nearest neighbours (Euclidean).
+
+        Each node is queried for its ``k + 1`` nearest points and the first
+        one, normally the node itself, is dropped.
+
+        Notes
+        -----
+        With exact duplicate rows the first returned point can be a duplicate
+        instead of the node itself; the node then keeps itself as a neighbour
+        (a self-loop, which NetworkX counts twice in the degree) and loses the
+        duplicate.  This reproduces the behaviour of TaGra <= 2.0.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Numeric values array of shape (n_nodes, n_features)
+        k : int, optional
+            Override the default k value
+        **kwargs
+            Additional parameters (ignored)
+        """
+        self.validate_input(values)
+
+        k_use = k if k is not None else self.k
+        self.params = {'k': k_use, 'method': 'knn'}
+
+        if self.verbose:
+            print(f"{datetime.now()}: Building KNN graph with k={k_use}...")
+
+        n = len(values)
+        _, indices = cKDTree(values).query(values, k=k_use + 1)
+        indices = np.asarray(indices).reshape(n, -1)
+        rows = np.repeat(np.arange(n), indices.shape[1] - 1)
+        cols = indices[:, 1:].ravel()
+        keep = cols < n          # cKDTree pads with index n when k + 1 > n
+        return rows[keep], cols[keep]
+
     def construct(
         self,
         G: nx.Graph,
@@ -62,28 +106,5 @@ class KNNConstructor(GraphConstructor):
         **kwargs
             Additional parameters (ignored)
         """
-        self.validate_input(values)
-
-        k_use = k if k is not None else self.k
-        self.params = {'k': k_use, 'method': 'knn'}
-
-        if self.verbose:
-            print(f"{datetime.now()}: Building KNN graph with k={k_use}...")
-
-        # Build KD-tree for efficient neighbor search
-        tree = cKDTree(values)
-
-        # For each node, find k nearest neighbors and add edges
-        n_edges_added = 0
-        for i in G.nodes():
-            # Query k+1 neighbors (includes self)
-            distances, indices = tree.query(values[i], k=k_use + 1)
-
-            # Add edges to all neighbors except self (first one)
-            for j in indices[1:]:
-                if not G.has_edge(i, j):
-                    G.add_edge(i, j)
-                    n_edges_added += 1
-
-        if self.verbose:
-            print(f"{datetime.now()}: Added {n_edges_added} edges using KNN (k={k_use})")
+        rows, cols = self.edge_index(values, k=k)
+        self._add_edges(G, rows, cols)

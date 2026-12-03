@@ -5,7 +5,7 @@ This module provides graph construction using a distance threshold.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Tuple
 import numpy as np
 import networkx as nx
 from scipy.spatial import cKDTree
@@ -73,21 +73,18 @@ class DistanceThresholdConstructor(GraphConstructor):
     def method_name(self) -> str:
         return "distance"
 
-    def construct(
+    def edge_index(
         self,
-        G: nx.Graph,
         values: np.ndarray,
         distance_threshold: Optional[float] = None,
         metric: Optional[str] = None,
         **kwargs
-    ) -> None:
+    ) -> Tuple[np.ndarray, np.ndarray]:
         """
-        Add undirected edges based on distance threshold.
+        Pairs of nodes within the distance threshold (``d(i, j) <= threshold``).
 
         Parameters
         ----------
-        G : nx.Graph
-            NetworkX graph with nodes already added.
         values : np.ndarray
             Numeric values array of shape (n_nodes, n_features).
         distance_threshold : float, optional
@@ -124,17 +121,33 @@ class DistanceThresholdConstructor(GraphConstructor):
             )
 
         p = METRIC_TO_P[metric_use]
-        tree = cKDTree(values)
-        pairs = tree.query_pairs(threshold, p=p)
+        pairs = cKDTree(values).query_pairs(threshold, p=p, output_type='ndarray')
+        return pairs[:, 0], pairs[:, 1]
 
-        n_edges_added = 0
-        for i, j in pairs:
-            if not G.has_edge(i, j):
-                G.add_edge(i, j)
-                n_edges_added += 1
+    def construct(
+        self,
+        G: nx.Graph,
+        values: np.ndarray,
+        distance_threshold: Optional[float] = None,
+        metric: Optional[str] = None,
+        **kwargs
+    ) -> None:
+        """
+        Add undirected edges based on distance threshold.
 
-        if self.verbose:
-            print(
-                f"{datetime.now()}: Added {n_edges_added} edges "
-                f"(threshold={threshold}, metric={metric_use})."
-            )
+        Parameters
+        ----------
+        G : nx.Graph
+            NetworkX graph with nodes already added.
+        values : np.ndarray
+            Numeric values array of shape (n_nodes, n_features).
+        distance_threshold : float, optional
+            Override the instance distance threshold.
+        metric : str, optional
+            Override the instance metric.
+        **kwargs
+            Additional parameters (ignored).
+        """
+        rows, cols = self.edge_index(values, distance_threshold=distance_threshold,
+                                     metric=metric)
+        self._add_edges(G, rows, cols)

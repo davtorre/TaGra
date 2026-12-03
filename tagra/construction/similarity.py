@@ -5,7 +5,7 @@ This module provides graph construction using cosine similarity threshold.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Tuple
 import numpy as np
 import networkx as nx
 from sklearn.metrics.pairwise import cosine_similarity
@@ -45,6 +45,39 @@ class SimilarityThresholdConstructor(GraphConstructor):
     def method_name(self) -> str:
         return "similarity"
 
+    def edge_index(
+        self,
+        values: np.ndarray,
+        similarity_threshold: Optional[float] = None,
+        **kwargs
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Pairs of distinct nodes with cosine similarity ``>= threshold``.
+
+        Parameters
+        ----------
+        values : np.ndarray
+            Numeric values array of shape (n_nodes, n_features)
+        similarity_threshold : float, optional
+            Override the default similarity threshold
+        **kwargs
+            Additional parameters (ignored)
+        """
+        self.validate_input(values)
+
+        threshold = similarity_threshold if similarity_threshold is not None else self.similarity_threshold
+        self.params = {'similarity_threshold': threshold, 'method': 'similarity'}
+
+        if threshold is None or threshold < 0 or threshold > 1:
+            raise ValueError("similarity_threshold must be between 0 and 1")
+
+        if self.verbose:
+            print(f"{datetime.now()}: Building similarity graph with threshold={threshold}...")
+
+        sim_matrix = cosine_similarity(values)
+        # Upper triangle only: each undirected pair once, no self-loops.
+        return np.nonzero(np.triu(sim_matrix >= threshold, k=1))
+
     def construct(
         self,
         G: nx.Graph,
@@ -66,28 +99,5 @@ class SimilarityThresholdConstructor(GraphConstructor):
         **kwargs
             Additional parameters (ignored)
         """
-        self.validate_input(values)
-
-        threshold = similarity_threshold if similarity_threshold is not None else self.similarity_threshold
-        self.params = {'similarity_threshold': threshold, 'method': 'similarity'}
-
-        if threshold is None or threshold < 0 or threshold > 1:
-            raise ValueError("similarity_threshold must be between 0 and 1")
-
-        if self.verbose:
-            print(f"{datetime.now()}: Building similarity graph with threshold={threshold}...")
-
-        # Compute cosine similarity matrix
-        sim_matrix = cosine_similarity(values)
-
-        # Find all pairs above threshold (excluding self-loops)
-        n_edges_added = 0
-        indices = np.where(sim_matrix >= threshold)
-
-        for i, j in zip(*indices):
-            if i != j and not G.has_edge(i, j):
-                G.add_edge(i, j)
-                n_edges_added += 1
-
-        if self.verbose:
-            print(f"{datetime.now()}: Added {n_edges_added} edges using similarity threshold={threshold}")
+        rows, cols = self.edge_index(values, similarity_threshold=similarity_threshold)
+        self._add_edges(G, rows, cols)
