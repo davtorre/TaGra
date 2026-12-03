@@ -42,8 +42,9 @@ def measure_emissions(func):
 def track_energy(func, *args, skip=False, **kwargs):
     """Run func(*args, **kwargs) with CodeCarbon tracking. Returns (result, energy_wh, emissions_grams).
 
-    Pass skip=True (e.g. via --skip-codecarbon CLI flag) to bypass tracking entirely.
-    In that case returns (result, None, None) without touching CodeCarbon.
+    Pass skip=True (the default unless e.g. a --codecarbon CLI flag is passed)
+    to bypass tracking entirely. In that case returns (result, None, None)
+    without touching CodeCarbon.
     """
     if skip:
         return func(*args, **kwargs), None, None

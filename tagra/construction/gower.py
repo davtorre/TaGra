@@ -2,15 +2,17 @@
 Gower distance graph constructor.
 
 This module provides graph construction using Gower distance, which handles
-mixed-type feature matrices (continuous, binary, ordinal) natively without
-requiring preprocessing decisions.
+mixed-type feature matrices (continuous, binary, ordinal, nominal) natively.
+The decisions a preprocessing pipeline would make (feature types, continuous
+kernel, missing-value handling) become explicit constructor parameters.
 
 Gower distance between two points is the mean of per-feature partial
-distances, each normalised to [0, 1]:
+distances, each normalised to [0, 1], over the features observed for both
+points (pairwise deletion of missing values):
 
 - Binary   features  : 1 if values differ, 0 if equal
 - Nominal  features  : 1 if values differ, 0 if equal (any unordered category)
-- Ordinal  features  : |x_i - x_j| / range_k  (same as 'range' continuous)
+- Ordinal  features  : numeric codes under the selected ``continuous_metric``
 - Continuous features: pluggable — see ``continuous_metric`` parameter
 
 References
@@ -43,25 +45,42 @@ class GowerDistanceConstructor(GraphConstructor):
       Semantically identical to binary but accepts any hashable value, not
       just 0/1.  Use this instead of one-hot encoding to keep the feature
       space compact.
-    - **Ordinal** features (e.g. ASA score, AJCC stage): range-normalised
-      absolute difference, identical to the ``'range'`` continuous metric.
+    - **Ordinal** features (e.g. ASA score, AJCC stage): treated as their
+      numeric codes under the same ``continuous_metric`` as continuous
+      features; no rank transformation is applied.
     - **Continuous** features (e.g. Age, AnesTime): pluggable partial distance
       controlled by ``continuous_metric``.
 
-    The overall Gower distance is the mean of all per-feature partial distances
-    and lies in [0, 1].  Nodes are connected when their Gower distance is
-    at or below ``distance_threshold``.
+    The overall Gower distance is the mean of the per-feature partial
+    distances over the features observed (non-NaN) for both points, and lies
+    in [0, 1]; pairs with no feature in common get distance 1.  Nodes are
+    connected when their Gower distance is at or below
+    ``distance_threshold``.
 
     Parameters
     ----------
     distance_threshold : float
         Maximum Gower distance for connecting two nodes.  Must be in (0, 1].
         Typical useful range for EHR data: 0.1 – 0.5.
-    feature_types : list of str, optional
+    feature_types : list of str or None entries, optional
         Per-column type labels.  Each entry must be one of
-        ``'continuous'``, ``'binary'``, ``'ordinal'``, or ``'nominal'``.
-        Length must equal the number of columns in the feature matrix.
-        If ``None``, all features are treated as ``'continuous'``.
+        ``'continuous'``, ``'binary'``, ``'ordinal'``, ``'nominal'``,
+        or ``None``.  A ``None`` entry means "infer this column from data"
+        (see :meth:`_infer_feature_types` for inference rules).
+        If the argument itself is ``None``, all columns are inferred.
+        Pass an explicit ``'ordinal'`` for columns that require ordinal
+        semantics, which cannot be inferred automatically.
+
+        Examples::
+
+            # Infer everything
+            feature_types=None
+
+            # Specify two columns, infer the rest
+            feature_types=['ordinal', None, None, 'binary', None]
+
+            # Specify everything explicitly
+            feature_types=['continuous', 'binary', 'ordinal', 'nominal']
     continuous_metric : str, default ``'range'``
         Partial distance function applied to continuous (and ordinal) features:
 
@@ -133,12 +152,13 @@ class GowerDistanceConstructor(GraphConstructor):
                 f"Choose from: {list(CONTINUOUS_METRICS)}."
             )
         if feature_types is not None:
-            valid = {'continuous', 'binary', 'ordinal', 'nominal'}
+            valid = {'continuous', 'binary', 'ordinal', 'nominal', None}
             unknown = set(feature_types) - valid
             if unknown:
                 raise ValueError(
                     f"Unknown feature type(s): {unknown}. "
-                    f"Each entry must be one of: {valid}."
+                    f"Each entry must be one of 'continuous', 'binary', "
+                    f"'ordinal', 'nominal', or None (infer from data)."
                 )
         self.distance_threshold = distance_threshold
         self.feature_types = feature_types
@@ -175,8 +195,26 @@ class GowerDistanceConstructor(GraphConstructor):
 
         n, p = values.shape
 
-        feature_types = self.feature_types if self.feature_types is not None \
-            else ['continuous'] * p
+        if self.feature_types is None:
+            feature_types = GowerDistanceConstructor._infer_feature_types(values)
+            if self.verbose:
+                counts = {t: feature_types.count(t) for t in set(feature_types)}
+                print(f"[GowerDistanceConstructor] inferred feature types: {counts}")
+        elif None in self.feature_types:
+            inferred = GowerDistanceConstructor._infer_feature_types(values)
+            feature_types = [
+                t if t is not None else inferred[k]
+                for k, t in enumerate(self.feature_types)
+            ]
+            if self.verbose:
+                n_inferred = sum(1 for t in self.feature_types if t is None)
+                print(
+                    f"[GowerDistanceConstructor] partial specification: "
+                    f"{n_inferred} column(s) inferred, "
+                    f"{len(self.feature_types) - n_inferred} explicit."
+                )
+        else:
+            feature_types = self.feature_types
 
         if len(feature_types) != p:
             raise ValueError(
@@ -223,6 +261,55 @@ class GowerDistanceConstructor(GraphConstructor):
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _infer_feature_types(values: np.ndarray) -> List[str]:
+        """Infer Gower feature types from data.
+
+        Rules applied column by column (NaN values are ignored):
+
+        - **binary**   : exactly 2 or fewer unique non-NaN values, both in {0, 1}.
+        - **nominal**  : non-binary column whose unique non-NaN values are all
+                         integers AND the number of unique values is ≤ 10.
+        - **continuous**: all other numeric columns.
+
+        ``'ordinal'`` is not inferred automatically; users who need ordinal
+        semantics must supply ``feature_types`` explicitly.
+
+        Parameters
+        ----------
+        values : np.ndarray, shape (n, p)
+            Data matrix; may contain NaN.
+
+        Returns
+        -------
+        list of str, length p
+        """
+        _, p = values.shape
+        types = []
+        for k in range(p):
+            col = values[:, k]
+            observed = col[~np.isnan(col)]
+
+            if len(observed) == 0:
+                types.append('continuous')
+                continue
+
+            unique_vals = np.unique(observed)
+            n_unique = len(unique_vals)
+
+            if n_unique <= 2 and set(unique_vals).issubset({0.0, 1.0}):
+                types.append('binary')
+                continue
+
+            all_integer = np.all(observed == np.floor(observed))
+            if all_integer and n_unique <= 10:
+                types.append('nominal')
+                continue
+
+            types.append('continuous')
+
+        return types
 
     def _gower_matrix(
         self,
