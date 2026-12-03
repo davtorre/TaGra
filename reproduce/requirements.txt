@@ -1,0 +1,12 @@
+# Versions used to produce the reported results (Python 3, macOS).
+numpy==2.3.5
+pandas==3.0.0
+scipy==1.17.0
+scikit-learn==1.8.0
+hdbscan==0.8.41
+networkx==3.6.1
+matplotlib==3.10.8
+seaborn==0.13.2
+psutil==7.2.2
+codecarbon==3.2.6
+bokeh==3.9.0
