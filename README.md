@@ -1,5 +1,68 @@
 # TaGra (Table to Graph)
 
+## Reproducing the paper's experiments
+
+Bash scripts in `reproduce/` rerun every experiment reported in the paper and its
+supplementary material, from raw data to the figures and tables.
+
+**1. Environment** (from the repository root)
+
+```sh
+python3 -m venv venv && source venv/bin/activate
+pip install -r reproduce/requirements.txt   # versions used for the reported results
+pip install -e .                            # this package
+```
+
+If a `venv/` exists and no other virtual environment is active, the scripts activate it.
+To use a different interpreter, set `PYTHON=/path/to/python`.
+
+**2. Raw data.** The datasets are not included in the repository. Download them
+from their public sources and place them here:
+
+| Dataset | Expected path |
+|---|---|
+| Cleveland (UCI Heart Disease) | `examples/datasets/UCI/heart_disease/processed.cleveland.data` |
+| HCV (UCI) | `examples/datasets/UCI/hcv/hcvdat0.csv` |
+| CKD (UCI) | `examples/datasets/UCI/Chronic_Kidney_Disease/chronic_kidney_disease_full.arff` |
+| CardiacArrest, DepressionHF, DiabetesT1, Neuroblastoma, Sepsis | `dev/experiments/clustering/preprocessing/data/five_datasets_derived_from_EHRs_v2/` (file names in `preprocessing/preprocess_<dataset>.py`) |
+
+**3. Run**
+
+```sh
+bash reproduce/run_experiments.sh          # all clustering experiments, tables and figures
+bash reproduce/run_scalability.sh          # scalability benchmark + backend check
+```
+
+`run_experiments.sh` takes optional step names, run in the order given:
+
+| Step | What it runs | Paper output |
+|---|---|---|
+| `preprocess` | typed preprocessing of the 8 datasets → `preprocessing/bundles/` | Table 1 inputs |
+| `grid` | full parameter grids of DBSCAN, HDBSCAN, TaGra/Dist, /KNN, /Sim, /Gower (`run.py`, per-dataset `config/config_<dataset>.json`) → `results/all_results.csv` | grid results (SI) |
+| `gower` | DBSCAN and HDBSCAN on the precomputed Gower matrix; model selection by Gower-space DBCV; summary of the best configuration per method | best-configuration and Gower-control tables, Fig. 2 |
+| `outcomes` | outcome-association tests, SI tables, Fig. 1, feature-type table | Fig. 1, SI outcome tables |
+| `equivalence` | DBSCAN\* = TaGra/Dist (δ = m−1) on every grid point | Fig. S1 |
+| `robustness` | sensitivity to grid size/resolution; bootstrap cluster stability | SI grid-sensitivity and stability tables |
+
+Example: `bash reproduce/run_experiments.sh gower outcomes`. Each step needs the outputs of
+the steps before it. The `grid` step is the slowest (about 25 minutes on a laptop, most of it on Sepsis).
+
+`run_scalability.sh [benchmark] [backend-check]`:
+- `benchmark` times the methods on data resampled from Sepsis. It runs a timing pass and an
+  energy pass (CodeCarbon) with the scipy.sparse backend, then a timing pass with the previous
+  NetworkX implementation, and summarises the results.
+- `backend-check` checks that the NetworkX and sparse backends give identical partitions on
+  every grid configuration.
+
+The previous implementation is rebuilt from git history. Set `SKIP_LEGACY=1` to skip it, for
+example in a copy without history. Set `SKIP_ENERGY=1` to skip the energy pass. Energy
+figures depend on the hardware and on how CodeCarbon measures it.
+
+Intermediate results go to `dev/experiments/clustering/results/`. Figures and LaTeX tables go
+to `docs/paper/review_2/{figs,tables}/`. Set `DRY_RUN=1` to print the commands without running them.
+
+---
+
 TaGra is an open Python library for building and analysing proximity graphs from
 tabular data.  It provides:
 
@@ -350,10 +413,7 @@ tagra.visualize(graph, output='graph.png')
 ---
 
 ## Reference
-
-Davide Torre, Davide Chicco, "TaGra: an open Python package for easily generating
-graphs from data tables through manifold learning", *PeerJ Computer Science*
-11:e2986, 2025. <https://doi.org/10.7717/peerj-cs.2986>
+Redacted for anonimous review
 
 ## Contributing
 
