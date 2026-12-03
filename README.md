@@ -86,9 +86,9 @@ TaGra decouples the two decisions that DBSCAN conflates into a single (ε, m) pa
 | Density threshold | `min_samples` | Degree filter δ |
 
 The three-stage pipeline — **constructor → degree filter → connected components**
-— formally subsumes DBSCAN (exact equivalence via `DBSCANGraphConstructor` +
-weakly connected components) while generalising it to arbitrary proximity
-structures.
+— formally subsumes DBSCAN\* (Campello et al. 2013; exact equivalence via
+`DistanceThresholdConstructor` at `δ = m-1` + connected components) while
+generalising it to arbitrary proximity structures.
 
 ### Why Gower distance for EHR data?
 
@@ -96,7 +96,7 @@ Electronic Health Records contain continuous measurements, binary flags, ordinal
 scores, and nominal categories.  Euclidean distance is inappropriate because:
 
 - One-hot encoding inflates the weight of high-cardinality nominal features
-  (a feature with *c* categories contributes *c* − 1 binary columns, far
+  (a feature with *c* categories contributes *c* binary columns, far
   outweighing a single binary flag).
 - Standardisation treats ordinal and continuous features identically.
 
@@ -106,6 +106,31 @@ averaged across all features, yielding a final distance in [0, 1].
 Four kernels for continuous features are supported:
 `'range'`, `'quadratic'`, `'gaussian'`, `'laplacian'`.
 
+### Declare feature types — do not rely on inference
+
+The Gower distance is only as good as the feature types it is given, so pass
+`feature_types` explicitly, one entry per column, taken from the dataset
+documentation. If `feature_types` is omitted (or an entry is `None`), the
+type is **inferred** with a simple rule:
+
+| Column values (NaN ignored) | Inferred type |
+|---|---|
+| only 0 and 1 | `'binary'` |
+| integers with at most 10 distinct values | `'nominal'` |
+| anything else | `'continuous'` |
+
+> **Warning.** This rule cannot tell an unordered code from an ordered or
+> counted quantity. In clinical data many integer columns with few levels are
+> **ordinal** (NYHA class, tumour stage, pain or severity scores) or **counts**
+> (number of comorbidities, admissions, children): inference types them as
+> `'nominal'`, so any two different levels are equally far apart and their
+> order is lost. `'ordinal'` is never inferred. The constructor prints the
+> inferred types when `verbose=True` — check them, or better, declare them.
+
+Ordinal features are compared through their numeric codes with the continuous
+kernel, which assumes equally spaced levels; recode them first if the spacing
+is not meaningful.
+
 ### Available constructors
 
 | Class | Edge criterion | Notes |
@@ -114,7 +139,6 @@ Four kernels for continuous features are supported:
 | `DistanceThresholdConstructor` | Euclidean distance < ε | Equivalent to DBSCAN ε-ball |
 | `SimilarityThresholdConstructor` | Cosine similarity > σ | Text / embedding data |
 | `GowerDistanceConstructor` | Gower distance ≤ τ | Mixed-type data; no preprocessing |
-| `DBSCANGraphConstructor` | DBSCAN directed graph | Formal equivalence check |
 
 ```python
 from tagra.construction import (
@@ -122,7 +146,6 @@ from tagra.construction import (
     DistanceThresholdConstructor,
     SimilarityThresholdConstructor,
     GowerDistanceConstructor,
-    DBSCANGraphConstructor,
 )
 ```
 
