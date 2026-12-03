@@ -6,10 +6,21 @@ Runs ONE method on one (n, pmult, seed) and prints one line
 "RESULT <json>" on stdout.  Meant to be launched in a fresh subprocess by
 benchmark.py so that peak RSS is not polluted by earlier runs.
 
+Backends (--backend, TaGra methods only; round-2 review 2.6.1):
+  sparse    constructor.adjacency + tagra.clustering.degree_filter_components
+            (scipy.sparse.csgraph; no NetworkX graph) -- default
+  nx        make_graph + constructor.construct + graph_cluster (NetworkX).
+            Run with PYTHONPATH pointing at the pre-change package copy
+            (_snapshots/2026-12-03_pre-round2-onehot/tagra_legacy_pkg) to time
+            the round-1 code path (edge-by-edge insertion); benchmark.py does
+            this for --backend legacy.
+
 Timings:
-  t_build   graph construction (make_graph + constructor.construct) for TaGra,
+  t_build   graph construction (make_graph + constructor.construct, or
+            constructor.adjacency) for TaGra,
             Gower matrix for DBSCAN/Gower; None for DBSCAN / HDBSCAN
-  t_cluster graph_cluster (degree filter + components) for TaGra,
+  t_cluster degree filter + components (graph_cluster or
+            degree_filter_components) for TaGra,
             DBSCAN(precomputed).fit for DBSCAN/Gower; None for DBSCAN / HDBSCAN
   t_total   whole algorithm
   t_kernel  (timing pass only, after peak RSS is recorded) the numeric part of
@@ -35,6 +46,7 @@ from sklearn.cluster import DBSCAN
 from sklearn.metrics.pairwise import cosine_similarity
 import hdbscan
 
+import tagra
 from run import graph_cluster, make_graph
 from dbscan_on_gower import gower_matrix
 from tagra.construction.distance import DistanceThresholdConstructor
@@ -77,7 +89,7 @@ def tagra_constructor(method, p, ftypes):
                                     continuous_metric=p["metric"], verbose=False)
 
 
-def run_algorithm(method, X, X_raw, ftypes):
+def run_algorithm(method, X, X_raw, ftypes, backend="sparse"):
     """Returns (labels, info dict with timings / edges)."""
     p = PARAMS[method]
     n = len(X)
@@ -95,13 +107,22 @@ def run_algorithm(method, X, X_raw, ftypes):
         del D
     else:
         values = X_raw if method.startswith("gower") else X
-        G = make_graph(n)
-        tagra_constructor(method, p, ftypes).construct(G, values)
-        t1 = time.perf_counter()
-        lbl = graph_cluster(G, n, p["df"])
-        info["t_build"], info["t_cluster"] = t1 - t0, time.perf_counter() - t1
-        info["n_edges"] = G.number_of_edges()
-        del G
+        if backend == "sparse":
+            from tagra.clustering import degree_filter_components
+            A = tagra_constructor(method, p, ftypes).adjacency(values)
+            t1 = time.perf_counter()
+            lbl = degree_filter_components(A, p["df"])
+            info["t_build"], info["t_cluster"] = t1 - t0, time.perf_counter() - t1
+            info["n_edges"] = int((A.nnz + A.diagonal().astype(bool).sum()) // 2)
+            del A
+        else:
+            G = make_graph(n)
+            tagra_constructor(method, p, ftypes).construct(G, values)
+            t1 = time.perf_counter()
+            lbl = graph_cluster(G, n, p["df"])
+            info["t_build"], info["t_cluster"] = t1 - t0, time.perf_counter() - t1
+            info["n_edges"] = G.number_of_edges()
+            del G
     info["t_total"] = time.perf_counter() - t0
     return lbl, info
 
@@ -146,20 +167,23 @@ def main():
     ap.add_argument("--pmult", type=int, default=1)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--energy", action="store_true")
+    ap.add_argument("--backend", choices=["sparse", "nx"], default="sparse")
     args = ap.parse_args()
 
     X, X_raw, ftypes = make_data(args.n, args.pmult, args.seed)
     base = maxrss_mb()
 
     out = {"method": args.method, "n": args.n, "p": X_raw.shape[1], "p_X": X.shape[1],
-           "seed": args.seed, "params": json.dumps(PARAMS[args.method])}
+           "seed": args.seed, "params": json.dumps(PARAMS[args.method]),
+           "backend": args.backend, "tagra_path": os.path.dirname(tagra.__file__)}
 
     if args.energy:
-        (lbl, info), ew, eg = track_energy(run_algorithm, args.method, X, X_raw, ftypes, skip=False)
+        (lbl, info), ew, eg = track_energy(run_algorithm, args.method, X, X_raw, ftypes,
+                                           args.backend, skip=False)
         out["energy_wh"], out["emissions_grams"] = ew, eg
         out["energy_mode"], out["codecarbon_cpu_mode"] = energy_mode()
     else:
-        lbl, info = run_algorithm(args.method, X, X_raw, ftypes)
+        lbl, info = run_algorithm(args.method, X, X_raw, ftypes, args.backend)
     peak = maxrss_mb()
 
     out.update(info)
@@ -168,7 +192,7 @@ def main():
     out["peak_minus_baseline_mb"] = peak - base
     out["n_clusters"] = int(len(set(lbl.tolist()) - {-1}))
     out["noise_pct"] = float(100 * np.mean(lbl == -1))
-    if not args.energy:
+    if not args.energy and args.backend == "nx":
         out["t_kernel"] = kernel_time(args.method, X, X_raw, ftypes)
     print("RESULT " + json.dumps(out), flush=True)
 
