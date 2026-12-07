@@ -17,12 +17,10 @@ setup(
             'tagra=ta_gra:main',
         ],
     },
-    author='Davide Torre, Davide Chicco',
-    author_email='d.torre@iac.cnr.it',
+    author='Anonymous',
     description='TaGra: TAbular data preprocessing to GRAph representation.',
     long_description=open('README.md').read(),
     long_description_content_type='text/markdown',
-    url='https://github.com/davidetorre92/TaGra',
     classifiers=[
         'Programming Language :: Python :: 3',
         'License :: OSI Approved :: MIT License',

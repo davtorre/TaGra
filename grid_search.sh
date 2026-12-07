@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-ABS_TAGRA_PATH="/Users/davide.torre/Research/Projects/tagra"
+ABS_TAGRA_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLUST_REL_PATH="dev/experiments/clustering"
 launch_cmd() {
     cmd=$1
