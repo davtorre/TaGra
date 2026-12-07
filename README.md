@@ -52,7 +52,10 @@ the steps before it. The `grid` step is the slowest (about 25 minutes on a lapto
   energy pass (CodeCarbon) with the scipy.sparse backend, then a timing pass with the previous
   NetworkX implementation, and summarises the results.
 - `backend-check` checks that the NetworkX and sparse backends give identical partitions on
-  every grid configuration.
+  every grid configuration. The only expected differences are TaGra/KNN on CardiacArrest and
+  Neuroblastoma (68 of 19,061 configurations). These are the two datasets with duplicate rows,
+  where the current KNN constructor excludes a point from its own neighbour list and the
+  previous one did not.
 
 The previous implementation is rebuilt from git history. Set `SKIP_LEGACY=1` to skip it, for
 example in a copy without history. Set `SKIP_ENERGY=1` to skip the energy pass. Energy
