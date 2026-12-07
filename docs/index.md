@@ -114,5 +114,5 @@ If you wish to contribute to the project, feel free to fork the repository and c
 This project is licensed under the MIT License. See the LICENSE file for more details.
 
 # Contact
-(Removed for anonymous review)
+For any questions or issues, please contact dtorre[at]luiss[dot]it
 

@@ -416,7 +416,9 @@ tagra.visualize(graph, output='graph.png')
 ---
 
 ## Reference
-Redacted for anonimous review
+Davide Torre, Davide Chicco, "TaGra: an open Python package for easily generating
+graphs from data tables through manifold learning", *PeerJ Computer Science*
+11:e2986, 2025. <https://doi.org/10.7717/peerj-cs.2986>
 
 ## Contributing
 
