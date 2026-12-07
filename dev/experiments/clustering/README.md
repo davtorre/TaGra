@@ -25,10 +25,11 @@ cd dev/experiments/clustering
 python3 preprocessing/preprocess_hcv.py
 
 # 3. Run clustering comparison
-python3 run.py --bundle preprocessing/bundles/hcv_bundle.npz --config config/hcv.json --top
+python3 run.py --bundle preprocessing/bundles/hcv_bundle.npz --config config/config_hcv.json --top
 
-# 4. Batch run all datasets
-bash run_all.sh
+# 4. Batch run all datasets (and every other experiment of the paper):
+#    see "Reproducing the paper's experiments" in the top-level README
+bash ../../../reproduce/run_experiments.sh preprocess grid
 
 # 5. Parse results into CSV
 python3 parse_results.py
